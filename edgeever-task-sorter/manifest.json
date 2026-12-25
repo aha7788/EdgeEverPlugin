@@ -1,0 +1,152 @@
+{
+  "type": "plugin",
+  "id": "org.edgeever.task-sorter",
+  "name": "Task Auto Sorter",
+  "version": "1.0.0",
+  "apiVersion": "2",
+  "settingsUi": "host",
+  "description": "Automatically fills completion dates and sorts Markdown checkbox tasks by completion status and completion date.",
+  "locales": {
+    "zh-CN": {
+      "name": "待办自动排序",
+      "description": "勾选完成时自动写入完成日期，并按「未完成在前、已完成按完成日期倒序」整理 Markdown 任务列表。低功耗事件驱动，支持桌面端定时全库整理。"
+    },
+    "en-US": {
+      "name": "Task Auto Sorter",
+      "description": "Writes completion dates when tasks are checked and sorts Markdown task lists by completion status and completion date. Low-power event-driven design with optional desktop scheduling."
+    }
+  },
+  "author": "local",
+  "entry": "./main.js",
+  "platforms": [
+    "desktop",
+    "web"
+  ],
+  "permissions": [
+    "notes:read",
+    "notes:write",
+    "editor:read",
+    "editor:write",
+    "ui:commands",
+    "ui:notices",
+    "schedules"
+  ],
+  "settings": {
+    "fields": [
+      {
+        "key": "auto-sort",
+        "type": "boolean",
+        "label": "Sort after saving a note",
+        "default": true,
+        "locales": {
+          "zh-CN": {
+            "label": "保存笔记后自动整理",
+            "description": "笔记保存后延迟一小段时间自动整理该笔记中的任务列表，只处理含复选框任务的笔记。"
+          }
+        }
+      },
+      {
+        "key": "auto-fill-completion",
+        "type": "boolean",
+        "label": "Fill completion date on check",
+        "default": true,
+        "locales": {
+          "zh-CN": {
+            "label": "勾选完成时自动补完成日期",
+            "description": "把 [x] 但缺少完成日期的任务补上当天日期；取消勾选时移除完成日期。"
+          }
+        }
+      },
+      {
+        "key": "completion-format",
+        "type": "select",
+        "label": "Completion metadata format",
+        "default": "dataview",
+        "options": [
+          {
+            "value": "dataview",
+            "label": "[completion:: YYYY-MM-DD]"
+          },
+          {
+            "value": "emoji",
+            "label": "✅ YYYY-MM-DD"
+          }
+        ],
+        "locales": {
+          "zh-CN": {
+            "label": "完成日期写法",
+            "options": {
+              "dataview": "[completion:: YYYY-MM-DD]（与官方 Tasks 插件一致）",
+              "emoji": "✅ YYYY-MM-DD（Obsidian Tasks 风格）"
+            }
+          }
+        }
+      },
+      {
+        "key": "done-order",
+        "type": "select",
+        "label": "Completed task order",
+        "default": "newest",
+        "options": [
+          {
+            "value": "newest",
+            "label": "Newest completion date first"
+          },
+          {
+            "value": "oldest",
+            "label": "Oldest completion date first"
+          }
+        ],
+        "locales": {
+          "zh-CN": {
+            "label": "已完成任务的排列顺序",
+            "options": {
+              "newest": "完成日期最新的在前",
+              "oldest": "完成日期最早的在前"
+            }
+          }
+        }
+      },
+      {
+        "key": "debounce-ms",
+        "type": "number",
+        "label": "Auto-sort debounce (ms)",
+        "default": 2000,
+        "min": 500,
+        "max": 30000,
+        "step": 500,
+        "locales": {
+          "zh-CN": {
+            "label": "自动整理延迟（毫秒）",
+            "description": "保存后等待多久再整理，用于合并连续保存事件以降低 CPU 占用；默认 2000。"
+          }
+        }
+      },
+      {
+        "key": "schedule-enabled",
+        "type": "boolean",
+        "label": "Enable scheduled workspace pass (desktop)",
+        "default": false,
+        "locales": {
+          "zh-CN": {
+            "label": "启用定时全库整理（仅桌面端）",
+            "description": "默认关闭。应用开启期间按 Cron 定时扫描所有笔记；不启用时完全不增加后台开销。"
+          }
+        }
+      },
+      {
+        "key": "schedule-cron",
+        "type": "text",
+        "label": "Schedule cron expression",
+        "default": "0 9 * * *",
+        "placeholder": "0 9 * * *",
+        "locales": {
+          "zh-CN": {
+            "label": "定时的 Cron 表达式",
+            "description": "5 段式 Cron（分 时 日 月 周），默认每天 09:00 执行一次。"
+          }
+        }
+      }
+    ]
+  }
+}

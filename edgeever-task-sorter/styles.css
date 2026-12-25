@@ -1,0 +1,4 @@
+/* EdgeEver Task Auto Sorter
+ * 本插件不注入自定义界面，只使用宿主命令、通知与进度卡片，因此无需额外样式。
+ * 保留此文件用于满足 GitHub Release 打包约定（manifest.json + main.js + styles.css）。
+ */
