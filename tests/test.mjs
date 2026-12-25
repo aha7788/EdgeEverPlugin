@@ -4,6 +4,7 @@ import plugin, {
   DEFAULT_SETTINGS,
   appendCompletion,
   compareTaskItems,
+  dedupeCompletion,
   getCompletionValue,
   normalizeTaskLine,
   stripCompletion,
@@ -164,59 +165,89 @@ const TODAY = "2026-12-25";
   assert.equal(applied, result.markdown);
 }
 
-// 14. 宿主生命周期冒烟测试：事件触发防抖写回、无循环、清理由 deactivate 释放
+// 14. 编辑器转义后的完成日期（\[completion:: ...\]）必须能识别，不能再次追加
 {
-  const store = new Map([["auto-sort", true], ["auto-fill-completion", true], ["completion-format", "dataview"], ["done-order", "newest"], ["debounce-ms", 500], ["schedule-enabled", false]]);
-  const note = {
-    id: "n1",
-    kind: "text",
-    contentMarkdown: "- [x] done\n- [ ] open\n",
-    revision: 1,
-    contentHash: "h1",
-  };
+  const md = "- [x] done \\[completion:: 2026-12-25\\]\n- [ ] open\n";
+  const result = transformMarkdown(md, S, TODAY);
+  assert.equal(result.changed, true); // 只排序，不新增日期
+  assert.equal(result.markdown, "- [ ] open\n- [x] done \\[completion:: 2026-12-25\\]\n");
+  assert.equal(getCompletionValue("done \\[completion:: 2026-12-24\\]"), "2026-12-24T00:00");
+  // 再次执行保持幂等
+  assert.equal(transformMarkdown(result.markdown, S, TODAY).edits.length, 0);
+}
+
+// 15. 重复的完成日期只保留第一个（修复旧版本循环写入的数据）
+{
+  const md = "- [x] task \\[due:: 2026-12-18 22:00\\] \\[completion:: 2026-12-25\\] \\[completion:: 2026-12-25\\] \\[completion:: 2026-12-25\\] [completion:: 2026-12-25]\n- [ ] open\n";
+  const result = transformMarkdown(md, S, TODAY);
+  assert.equal(
+    result.markdown,
+    "- [ ] open\n- [x] task \\[due:: 2026-12-18 22:00\\] \\[completion:: 2026-12-25\\]\n",
+  );
+  assert.equal(transformMarkdown(result.markdown, S, TODAY).edits.length, 0);
+  // 保留第一个完成日期（即使日期较早）
+  assert.equal(
+    transformMarkdown("- [x] t [completion:: 2026-12-21] [completion:: 2026-12-25]\n", S, TODAY).markdown,
+    "- [x] t [completion:: 2026-12-21]\n",
+  );
+  // emoji 重复同样清理
+  assert.equal(dedupeCompletion("done ✅ 2026-12-20 ✅ 2026-12-25"), "done ✅ 2026-12-20");
+  // 取消勾选时转义的完成日期也要被移除
+  assert.equal(stripCompletion("reopened \\[completion:: 2026-12-25\\]"), "reopened");
+  assert.equal(normalizeTaskLine("- [ ] reopened \\[completion:: 2026-12-25\\]", S, TODAY).line, "- [ ] reopened");
+}
+
+// 16. 宿主生命周期：只注册手动命令，不订阅 note.updated，不接触 schedules
+{
+  const store = new Map([["auto-fill-completion", true], ["completion-format", "dataview"], ["done-order", "newest"]]);
+  const live = { noteId: "n1", contentMarkdown: "- [x] done \\[completion:: 2026-12-25\\]\n- [ ] open\n" };
+  const commands = new Map();
   let editCalls = 0;
-  let updatedHandler = null;
+  let eventSubscribes = 0;
   const context = {
     settings: { get: async (key) => (store.has(key) ? store.get(key) : null) },
-    commands: { register: () => () => {} },
+    commands: {
+      register: (command) => {
+        commands.set(command.id, command);
+        return () => commands.delete(command.id);
+      },
+    },
     events: {
-      on: (event, handler) => {
-        if (event === "note.updated") updatedHandler = handler;
+      on: () => {
+        eventSubscribes += 1;
         return () => {};
       },
     },
-    editor: { getDocument: async () => null },
-    notes: {
-      get: async (id) => (id === note.id ? note : null),
-      editMarkdown: async (id, input) => {
+    schedules: new Proxy({}, { get: () => { throw new Error("plugin must not use schedules"); } }),
+    editor: {
+      getDocument: async () => live,
+      editMarkdown: async (edits) => {
         editCalls += 1;
-        assert.equal(id, note.id);
-        note.contentMarkdown = input.edits.reduceRight(
+        live.contentMarkdown = edits.reduceRight(
           (value, edit) => `${value.slice(0, edit.from)}${edit.insert}${value.slice(edit.to)}`,
-          note.contentMarkdown,
+          live.contentMarkdown,
         );
-        note.revision += 1;
-        note.contentHash = `h${note.revision}`;
-        return note;
       },
-      queryContent: async () => ({ notes: [note], totalCount: 1, nextOffset: null }),
     },
-    schedules: { list: async () => [], upsert: async () => ({}), remove: async () => {} },
+    notes: { queryContent: async () => ({ notes: [], totalCount: 0, nextOffset: null }) },
     ui: { showNotice: () => {} },
   };
   const deactivate = plugin.activate(context);
   assert.equal(typeof deactivate, "function");
-  assert.equal(typeof updatedHandler, "function");
-  // 首次保存：补日期并排序
-  updatedHandler({ note: { ...note } });
-  await new Promise((resolve) => setTimeout(resolve, 650));
+  assert.equal(eventSubscribes, 0, "must not subscribe to note.updated");
+  assert.deepEqual([...commands.keys()].sort(), ["sort-all-notes", "sort-current-note"]);
+
+  await commands.get("sort-current-note").run();
   assert.equal(editCalls, 1);
-  assert.equal(note.contentMarkdown, "- [ ] open\n- [x] done [completion:: " + new Date().toLocaleDateString("en-CA") + "]\n");
-  // 再次保存（即使触发了第二次 note.updated）：内容已规范，不应重复写入
-  updatedHandler({ note: { ...note } });
-  await new Promise((resolve) => setTimeout(resolve, 650));
+  assert.equal(live.contentMarkdown, "- [ ] open\n- [x] done \\[completion:: 2026-12-25\\]\n");
+  // 再次手动执行：已规范，不应重复写入
+  await commands.get("sort-current-note").run();
+  assert.equal(editCalls, 1);
+
+  await commands.get("sort-all-notes").run();
   assert.equal(editCalls, 1);
   deactivate();
+  assert.equal(commands.size, 0);
 }
 
 console.log("All tests passed.");

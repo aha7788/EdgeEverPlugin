@@ -1,21 +1,16 @@
-// EdgeEver Task Auto Sorter — v1.0.0
+// EdgeEver Task Auto Sorter — v1.1.0
 // 单文件 ESM（无 import），适用于 EdgeEver 插件 API v2。
-// 功能：
-//   1. 勾选完成（[x]）时自动补完成日期，取消勾选时移除完成日期；
+// 功能（仅手动命令触发，不监听保存事件、不注册定时任务）：
+//   1. 整理时把 [x] 但缺少完成日期的任务补上当天日期，取消勾选的任务移除完成日期；
 //   2. 同一连续任务列表内：未完成在前（保持原顺序）→ 已取消 → 已完成（按完成日期排序）；
-//   3. 低功耗：默认只在笔记保存事件后防抖处理“这一篇”笔记；不做轮询；定时全库整理默认关闭。
+//   3. 兼容编辑器保存时把内联字段转义成 \[completion:: ...\] 的写法，并去重重复的完成日期。
 
 export const DEFAULT_SETTINGS = {
-  autoSort: true,
   autoFillCompletion: true,
   completionFormat: "dataview", // dataview | emoji
   doneOrder: "newest", // newest | oldest
-  debounceMs: 2000,
-  scheduleEnabled: false,
-  scheduleCron: "0 9 * * *",
 };
 
-export const SCHEDULE_KEY = "workspace-sort";
 export const COMMAND_SORT_CURRENT = "sort-current-note";
 export const COMMAND_SORT_ALL = "sort-all-notes";
 
@@ -25,8 +20,15 @@ const TASK_HINT_PATTERN = /\[[ xX/\-]\]/u;
 const UNORDERED_PREFIX_PATTERN = /[-*+]\s+\[$/u;
 
 const DATE_TIME_TOKEN = "\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2})?";
-const COMPLETION_DATAVIEW_RE = new RegExp(`[\\[(]\\s*completion::\\s*(${DATE_TIME_TOKEN})\\s*[\\])]`, "iu");
-const COMPLETION_EMOJI_RE = new RegExp(`✅\\s*(${DATE_TIME_TOKEN})`, "u");
+// 兼容 `[completion:: ...]`、`(completion:: ...)` 以及编辑器转义后的 `\[completion:: ...\]`
+const COMPLETION_DATAVIEW_PATTERN = `\\\\?[\\[(]\\s*completion::\\s*(${DATE_TIME_TOKEN})\\s*\\\\?[\\])]`;
+const COMPLETION_EMOJI_PATTERN = `✅\\s*(${DATE_TIME_TOKEN})`;
+const COMPLETION_DATAVIEW_RE = new RegExp(COMPLETION_DATAVIEW_PATTERN, "iu");
+const COMPLETION_EMOJI_RE = new RegExp(COMPLETION_EMOJI_PATTERN, "u");
+const COMPLETION_ANY_GLOBAL_RE = new RegExp(
+  `\\s*(?:${COMPLETION_DATAVIEW_PATTERN.replace(`(${DATE_TIME_TOKEN})`, DATE_TIME_TOKEN)}|${COMPLETION_EMOJI_PATTERN.replace(`(${DATE_TIME_TOKEN})`, DATE_TIME_TOKEN)})`,
+  "giu",
+);
 const BLOCK_LINK_RE = /(\s+\^[A-Za-z0-9-]+\s*)$/u;
 
 export const localDateKey = (date = new Date()) => {
@@ -63,9 +65,20 @@ export const appendCompletion = (body, format, dateKey) => {
 };
 
 export const stripCompletion = (body) => body
-  .replace(/\s*[\[(]\s*completion::\s*\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?\s*[\])]/giu, "")
+  .replace(/\s*\\?[\[(]\s*completion::\s*\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?\s*\\?[\])]/giu, "")
   .replace(/\s*✅\s*\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?/gu, "")
   .replace(/[ \t]+$/u, "");
+
+// 同一行出现多个完成日期（旧版本自动触发循环写入导致）时，只保留第一个，其余移除。
+export const dedupeCompletion = (body) => {
+  let kept = false;
+  const next = body.replace(COMPLETION_ANY_GLOBAL_RE, (match) => {
+    if (kept) return "";
+    kept = true;
+    return match;
+  });
+  return next.replace(/[ \t]+$/u, "");
+};
 
 export const normalizeTaskLine = (line, settings, today) => {
   const match = line.match(TASK_LINE_PATTERN);
@@ -74,12 +87,16 @@ export const normalizeTaskLine = (line, settings, today) => {
   const status = match[2];
   const spacer = match[3];
   const body = match[4];
-  if (!settings.autoFillCompletion) return { line, changed: false, status, body };
+  const cleaned = dedupeCompletion(body);
+  if (!settings.autoFillCompletion) {
+    const changed = cleaned !== body;
+    return { line: changed ? `${prefix}${status}]${spacer}${cleaned}` : line, changed, status, body: cleaned };
+  }
   const done = status === "x" || status === "X";
-  const dated = hasCompletion(body);
-  let nextBody = body;
-  if (done && !dated) nextBody = appendCompletion(body, settings.completionFormat, today);
-  else if (!done && dated) nextBody = stripCompletion(body);
+  const dated = hasCompletion(cleaned);
+  let nextBody = cleaned;
+  if (done && !dated) nextBody = appendCompletion(cleaned, settings.completionFormat, today);
+  else if (!done && dated) nextBody = stripCompletion(cleaned);
   const changed = nextBody !== body;
   return {
     line: changed ? `${prefix}${status}]${spacer}${nextBody}` : line,
@@ -314,28 +331,15 @@ const readSettingValue = async (context, key, fallback) => {
 };
 
 export const readSettings = async (context) => {
-  const [autoSort, autoFillCompletion, completionFormat, doneOrder, debounceMs, scheduleEnabled, scheduleCron] = await Promise.all([
-    readSettingValue(context, "auto-sort", DEFAULT_SETTINGS.autoSort),
+  const [autoFillCompletion, completionFormat, doneOrder] = await Promise.all([
     readSettingValue(context, "auto-fill-completion", DEFAULT_SETTINGS.autoFillCompletion),
     readSettingValue(context, "completion-format", DEFAULT_SETTINGS.completionFormat),
     readSettingValue(context, "done-order", DEFAULT_SETTINGS.doneOrder),
-    readSettingValue(context, "debounce-ms", DEFAULT_SETTINGS.debounceMs),
-    readSettingValue(context, "schedule-enabled", DEFAULT_SETTINGS.scheduleEnabled),
-    readSettingValue(context, "schedule-cron", DEFAULT_SETTINGS.scheduleCron),
   ]);
-  const numericDebounce = Number(debounceMs);
   return {
-    autoSort: Boolean(autoSort),
     autoFillCompletion: Boolean(autoFillCompletion),
     completionFormat: completionFormat === "emoji" ? "emoji" : "dataview",
     doneOrder: doneOrder === "oldest" ? "oldest" : "newest",
-    debounceMs: Number.isFinite(numericDebounce)
-      ? Math.min(30000, Math.max(500, numericDebounce))
-      : DEFAULT_SETTINGS.debounceMs,
-    scheduleEnabled: Boolean(scheduleEnabled),
-    scheduleCron: typeof scheduleCron === "string" && scheduleCron.trim()
-      ? scheduleCron.trim()
-      : DEFAULT_SETTINGS.scheduleCron,
   };
 };
 
@@ -382,47 +386,10 @@ const applyTransformToNote = async (context, note, settings, today) => {
   return { changed: false, affected: 0 };
 };
 
-const syncSchedule = async (context, settings) => {
-  if (!context.schedules || typeof context.schedules.upsert !== "function") return;
-  try {
-    if (settings.scheduleEnabled) {
-      await context.schedules.upsert({
-        key: SCHEDULE_KEY,
-        name: "整理全部笔记待办",
-        commandId: COMMAND_SORT_ALL,
-        cronExpression: settings.scheduleCron,
-        missedRunPolicy: "skip",
-        isEnabled: true,
-      });
-    } else if (typeof context.schedules.remove === "function") {
-      let existing = [];
-      if (typeof context.schedules.list === "function") {
-        try {
-          existing = await context.schedules.list();
-        } catch {
-          existing = [];
-        }
-      }
-      if (existing.some((schedule) => schedule.key === SCHEDULE_KEY)) {
-        await context.schedules.remove(SCHEDULE_KEY);
-      }
-    }
-  } catch (error) {
-    // Web 端或旧版宿主可能没有定时能力：静默降级，不影响手动命令与自动整理
-    console.warn("[task-sorter] schedule sync skipped:", error?.message ?? error);
-  }
-};
-
 export default {
   activate(context) {
-    let settings = { ...DEFAULT_SETTINGS };
     let disposed = false;
-    const pendingTimers = new Map();
     const disposers = [];
-    let markReady;
-    const ready = new Promise((resolve) => {
-      markReady = resolve;
-    });
 
     const notify = (message) => {
       try {
@@ -433,12 +400,13 @@ export default {
     };
 
     const sortCurrentNote = async () => {
+      if (disposed) return;
       const live = await getLiveDocument(context);
       if (!live || !live.noteId) {
         notify("请先打开一篇 Markdown 笔记");
         return;
       }
-      settings = await readSettings(context);
+      const settings = await readSettings(context);
       const result = transformMarkdown(live.contentMarkdown ?? "", settings, localDateKey());
       if (!result.edits.length) {
         notify("当前笔记无需整理");
@@ -449,7 +417,8 @@ export default {
     };
 
     const sortAllNotes = async () => {
-      settings = await readSettings(context);
+      if (disposed) return;
+      const settings = await readSettings(context);
       const today = localDateKey();
       const run = async () => {
         let offset = 0;
@@ -499,36 +468,7 @@ export default {
       return summary;
     };
 
-    const processNoteById = async (noteId) => {
-      if (disposed) return;
-      settings = await readSettings(context);
-      if (!settings.autoSort) return;
-      const live = await getLiveDocument(context);
-      if (live && live.noteId === noteId) {
-        const result = transformMarkdown(live.contentMarkdown ?? "", settings, localDateKey());
-        if (result.edits.length) await context.editor.editMarkdown(result.edits);
-        return;
-      }
-      const note = await context.notes.get(noteId);
-      if (!note || (note.kind && note.kind !== "text")) return;
-      await applyTransformToNote(context, note, settings, localDateKey());
-    };
-
-    // 事件驱动 + 防抖：同一篇笔记短时间多次保存只整理一次；无待办线索的笔记直接跳过。
-    const scheduleNoteSort = (note) => {
-      if (disposed || !settings.autoSort || !note || !note.id) return;
-      if (!TASK_HINT_PATTERN.test(note.contentMarkdown ?? "")) return;
-      const existing = pendingTimers.get(note.id);
-      if (existing) clearTimeout(existing);
-      const timer = setTimeout(() => {
-        pendingTimers.delete(note.id);
-        void processNoteById(note.id).catch((error) => {
-          if (!disposed) console.warn("[task-sorter] auto sort skipped:", error?.message ?? error);
-        });
-      }, settings.debounceMs);
-      pendingTimers.set(note.id, timer);
-    };
-
+    // 只注册手动命令：不监听 note.updated，不创建定时器，不注册任何定时任务。
     if (context.commands && typeof context.commands.register === "function") {
       disposers.push(context.commands.register({
         id: COMMAND_SORT_CURRENT,
@@ -542,35 +482,8 @@ export default {
       }));
     }
 
-    if (context.events && typeof context.events.on === "function") {
-      disposers.push(context.events.on("note.updated", ({ note }) => {
-        void ready.then(() => scheduleNoteSort(note));
-      }));
-      disposers.push(context.events.on("settings.changed", ({ key }) => {
-        void (async () => {
-          settings = await readSettings(context);
-          if (!settings.autoSort) {
-            for (const timer of pendingTimers.values()) clearTimeout(timer);
-            pendingTimers.clear();
-          }
-          if (!key || key === "schedule-enabled" || key === "schedule-cron") {
-            await syncSchedule(context, settings);
-          }
-        })();
-      }));
-    }
-
-    // 初始化设置与定时任务（不扫描笔记，零额外启动开销）
-    void (async () => {
-      settings = await readSettings(context);
-      markReady();
-      if (!disposed) await syncSchedule(context, settings);
-    })();
-
     return () => {
       disposed = true;
-      for (const timer of pendingTimers.values()) clearTimeout(timer);
-      pendingTimers.clear();
       for (const dispose of disposers.splice(0).reverse()) {
         try {
           dispose();
