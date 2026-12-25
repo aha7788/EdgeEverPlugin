@@ -1,9 +1,11 @@
-// EdgeEver Task Auto Sorter — v1.1.0
+// EdgeEver Task Auto Sorter — v1.2.0
 // 单文件 ESM（无 import），适用于 EdgeEver 插件 API v2。
-// 功能（仅手动命令触发，不监听保存事件、不注册定时任务）：
-//   1. 整理时把 [x] 但缺少完成日期的任务补上当天日期，取消勾选的任务移除完成日期；
-//   2. 同一连续任务列表内：未完成在前（保持原顺序）→ 已取消 → 已完成（按完成日期排序）；
-//   3. 兼容编辑器保存时把内联字段转义成 \[completion:: ...\] 的写法，并去重重复的完成日期。
+// 功能：
+//   1. 手动勾选/取消勾选任务（保存事件中检测到任务状态变化）后，自动整理该篇笔记：
+//      已完成任务补上当天日期（取消勾选则移除日期），同一连续任务列表按「未完成 → 已取消 → 已完成」排序；
+//   2. 同时保留手动命令：整理当前笔记待办 / 整理全部笔记待办；
+//   3. 兼容编辑器保存时把内联字段转义成 \[completion:: ...\] 的写法，并去重重复的完成日期；
+//   4. 不注册任何定时任务（无 Cron / 无 schedules 权限）。
 
 export const DEFAULT_SETTINGS = {
   autoFillCompletion: true,
@@ -13,6 +15,8 @@ export const DEFAULT_SETTINGS = {
 
 export const COMMAND_SORT_CURRENT = "sort-current-note";
 export const COMMAND_SORT_ALL = "sort-all-notes";
+// 勾选后防抖：等待编辑器保存落盘再整理，合并连续保存事件
+const AUTO_SORT_DEBOUNCE_MS = 800;
 
 // 与官方 EdgeEver Tasks 插件兼容的任务行识别（支持缩进、引用块、有序/无序列表）
 export const TASK_LINE_PATTERN = /^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX/\-])\](\s*)(.*)$/u;
@@ -386,10 +390,23 @@ const applyTransformToNote = async (context, note, settings, today) => {
   return { changed: false, affected: 0 };
 };
 
+// 提取任务勾选状态序列（忽略文本与日期），用于判断这次保存是否来自勾选/取消勾选/增删任务行。
+export const getTaskStatusSignature = (markdown) => {
+  if (typeof markdown !== "string" || !TASK_HINT_PATTERN.test(markdown)) return "";
+  const tokens = [];
+  for (const line of markdown.split("\n")) {
+    const match = line.match(TASK_LINE_PATTERN);
+    if (match) tokens.push(match[2]);
+  }
+  return tokens.join("");
+};
+
 export default {
   activate(context) {
     let disposed = false;
     const disposers = [];
+    const pendingTimers = new Map();
+    const lastStatusByNote = new Map();
 
     const notify = (message) => {
       try {
@@ -468,7 +485,53 @@ export default {
       return summary;
     };
 
-    // 只注册手动命令：不监听 note.updated，不创建定时器，不注册任何定时任务。
+    const processNoteById = async (noteId) => {
+      if (disposed) return;
+      const settings = await readSettings(context);
+      const today = localDateKey();
+      const live = await getLiveDocument(context);
+      if (live && live.noteId === noteId) {
+        const result = transformMarkdown(live.contentMarkdown ?? "", settings, today);
+        if (result.edits.length) await context.editor.editMarkdown(result.edits);
+        return;
+      }
+      const note = await context.notes?.get?.(noteId);
+      if (!note || (note.kind && note.kind !== "text")) return;
+      await applyTransformToNote(context, note, settings, today);
+    };
+
+    const scheduleNoteAutoSort = (noteId) => {
+      if (disposed) return;
+      const existing = pendingTimers.get(noteId);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        pendingTimers.delete(noteId);
+        void processNoteById(noteId).catch((error) => {
+          if (!disposed) console.warn("[task-sorter] auto sort skipped:", error?.message ?? error);
+        });
+      }, AUTO_SORT_DEBOUNCE_MS);
+      pendingTimers.set(noteId, timer);
+    };
+
+    // 仅当本次保存让任务勾选状态序列发生变化（勾选/取消勾选、增删任务行）时才自动整理；
+    // 普通文字编辑不触发，整理后内容幂等不会再产生写入。
+    if (context.events && typeof context.events.on === "function") {
+      disposers.push(context.events.on("note.updated", ({ note }) => {
+        if (disposed || !note || !note.id) return;
+        const markdown = note.contentMarkdown ?? "";
+        const signature = getTaskStatusSignature(markdown);
+        if (!signature) {
+          lastStatusByNote.delete(note.id);
+          return;
+        }
+        const previous = lastStatusByNote.get(note.id);
+        lastStatusByNote.set(note.id, signature);
+        if (previous !== undefined && previous === signature) return;
+        scheduleNoteAutoSort(note.id);
+      }));
+    }
+
+    // 手动命令：整理当前笔记待办 / 整理全部笔记待办
     if (context.commands && typeof context.commands.register === "function") {
       disposers.push(context.commands.register({
         id: COMMAND_SORT_CURRENT,
@@ -484,6 +547,9 @@ export default {
 
     return () => {
       disposed = true;
+      for (const timer of pendingTimers.values()) clearTimeout(timer);
+      pendingTimers.clear();
+      lastStatusByNote.clear();
       for (const dispose of disposers.splice(0).reverse()) {
         try {
           dispose();

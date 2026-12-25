@@ -2,18 +2,18 @@
   "type": "plugin",
   "id": "org.edgeever.task-sorter",
   "name": "Task Auto Sorter",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "apiVersion": "2",
   "settingsUi": "host",
-  "description": "Manually fills completion dates and sorts Markdown checkbox tasks by completion status and completion date. Runs only when you invoke its command.",
+  "description": "Automatically fills completion dates and sorts Markdown checkbox tasks when you check/uncheck a task; manual commands are also available. No scheduled jobs.",
   "locales": {
     "zh-CN": {
       "name": "待办自动排序",
-      "description": "手动触发：为已完成任务补全完成日期（并清理重复日期），按「未完成在前、已完成按完成日期倒序」整理 Markdown 任务列表。不自动监听保存、不注册定时任务。"
+      "description": "勾选/取消勾选任务后自动补完成日期（或移除日期）并按「未完成在前、已完成按完成日期倒序」重排任务列表；也支持手动运行整理命令。不注册定时任务。"
     },
     "en-US": {
       "name": "Task Auto Sorter",
-      "description": "Manually fills completion dates (and removes duplicates), then sorts Markdown task lists by completion status and completion date. No save-event hooks and no scheduled tasks."
+      "description": "After you check or uncheck a task, fills/removes its completion date and sorts the task list by completion status and date. Manual commands are also available; no scheduled jobs."
     }
   },
   "author": "local",
